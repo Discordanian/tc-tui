@@ -101,4 +101,3 @@ If the file is missing or cannot be parsed, built-in defaults are used, and each
 | `Backspace` | Delete the last character of the active currency input |
 
 The GUI frontends expose a **Refresh** button instead of the `r` key, and their currency amount fields are directly editable.
-
