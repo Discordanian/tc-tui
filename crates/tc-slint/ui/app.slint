@@ -9,7 +9,8 @@ export struct UrlRow {
 export struct WeatherRow {
     city: string,
     current: string,
-    range: string,
+    high: string,
+    low: string,
     emoji: string,
     description: string,
 }
@@ -338,9 +339,16 @@ export component AppWindow inherits Window {
                                     horizontal-stretch: 0;
                                 }
                                 Text {
-                                    text: row.range;
-                                    min-width: 140px;
-                                    max-width: 140px;
+                                    text: row.high;
+                                    min-width: 145px;
+                                    max-width: 145px;
+                                    vertical-stretch: 0;
+                                    horizontal-stretch: 0;
+                                }
+                                Text {
+                                    text: row.low;
+                                    min-width: 145px;
+                                    max-width: 145px;
                                     vertical-stretch: 0;
                                     horizontal-stretch: 0;
                                 }

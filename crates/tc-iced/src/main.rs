@@ -16,6 +16,7 @@ use tc_core::format::{
     currency_status_icon, format_header_day_date, parse_currency_input, render_currency_value,
 };
 use tc_core::github::GitHubActivity;
+use tc_core::system::cpu_wave_curve;
 use tc_core::{App, Snapshot};
 
 const CYAN: Color = Color { r: 0.30, g: 0.80, b: 0.85, a: 1.0 };
@@ -229,8 +230,16 @@ impl TcIced {
             for w in &self.snapshot.weather {
                 col = col.push(
                     emoji_text(format!(
-                        "{:<12} {:.1}°F ({:.1}°C)   H:{:.1}°F  L:{:.1}°F   {} {}",
-                        w.city, w.current_f, w.current_c, w.high_f, w.low_f, w.emoji, w.description,
+                        "{:<12} {:.1}°F ({:.1}°C)   H:{:.1}°F ({:.1}°C)  L:{:.1}°F ({:.1}°C)   {} {}",
+                        w.city,
+                        w.current_f,
+                        w.current_c,
+                        w.high_f,
+                        w.high_c,
+                        w.low_f,
+                        w.low_c,
+                        w.emoji,
+                        w.description,
                     ))
                     .font(Font::MONOSPACE),
                 );
@@ -384,10 +393,6 @@ fn level_color(value: f32, warn: f32, danger: f32) -> Color {
 
 /// Height of the CPU-history wave, in points.
 const WAVE_HEIGHT: f32 = 48.0;
-/// Smoothing factor for the exponential moving average (0 = very smooth, 1 = raw).
-const WAVE_EMA_ALPHA: f32 = 0.4;
-/// Catmull-Rom subdivisions per sample gap (higher = smoother curve).
-const WAVE_SUBDIVISIONS: usize = 8;
 
 /// Canvas program that draws the CPU-load history as a smoothed, filled wave.
 struct CpuWave {
@@ -436,8 +441,7 @@ impl<Message> canvas::Program<Message> for CpuWave {
             return vec![frame.into_geometry()];
         }
 
-        let smoothed = ema(&self.history, WAVE_EMA_ALPHA);
-        let curve = catmull_rom(&smoothed, WAVE_SUBDIVISIONS);
+        let curve = cpu_wave_curve(&self.history);
         let points: Vec<Point> = curve
             .iter()
             .map(|&(x_frac, val)| {
@@ -481,51 +485,4 @@ impl<Message> canvas::Program<Message> for CpuWave {
 
         vec![frame.into_geometry()]
     }
-}
-
-/// Exponential moving average, softening spikes before plotting.
-fn ema(data: &[f32], alpha: f32) -> Vec<f32> {
-    let mut out = Vec::with_capacity(data.len());
-    let mut prev = data.first().copied().unwrap_or(0.0);
-    for &v in data {
-        prev = alpha * v + (1.0 - alpha) * prev;
-        out.push(prev);
-    }
-    out
-}
-
-/// Catmull-Rom spline through equally-spaced sample values.
-///
-/// Returns `(x_fraction, value)` points, where `x_fraction` spans `0.0..=1.0`
-/// across the samples, subdividing each gap for a smooth curve.
-fn catmull_rom(values: &[f32], subdivisions: usize) -> Vec<(f32, f32)> {
-    let n = values.len();
-    if n < 2 {
-        return values.iter().map(|&v| (0.0, v)).collect();
-    }
-    let denom = (n - 1) as f32;
-    let at = |i: isize| values[i.clamp(0, n as isize - 1) as usize];
-
-    let mut out = Vec::with_capacity((n - 1) * subdivisions + 1);
-    for i in 0..(n - 1) {
-        let (p0, p1, p2, p3) = (
-            at(i as isize - 1),
-            at(i as isize),
-            at(i as isize + 1),
-            at(i as isize + 2),
-        );
-        for s in 0..subdivisions {
-            let t = s as f32 / subdivisions as f32;
-            let t2 = t * t;
-            let t3 = t2 * t;
-            let v = 0.5
-                * (2.0 * p1
-                    + (-p0 + p2) * t
-                    + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
-                    + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3);
-            out.push(((i as f32 + t) / denom, v));
-        }
-    }
-    out.push((1.0, values[n - 1]));
-    out
 }

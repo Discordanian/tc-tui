@@ -110,6 +110,67 @@ pub fn spawn_system_monitor(
     });
 }
 
+/// Default smoothing factor for the CPU-history exponential moving average
+/// (0 = very smooth, 1 = raw).
+pub const WAVE_EMA_ALPHA: f32 = 0.4;
+
+/// Default Catmull-Rom subdivisions per sample gap (higher = smoother curve).
+pub const WAVE_SUBDIVISIONS: usize = 8;
+
+/// Exponential moving average, softening spikes before plotting.
+pub fn ema(data: &[f32], alpha: f32) -> Vec<f32> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut prev = data.first().copied().unwrap_or(0.0);
+    for &v in data {
+        prev = alpha * v + (1.0 - alpha) * prev;
+        out.push(prev);
+    }
+    out
+}
+
+/// Catmull-Rom spline through equally-spaced sample values.
+///
+/// Returns `(x_fraction, value)` points, where `x_fraction` spans `0.0..=1.0`
+/// across the samples, subdividing each gap for a smooth curve.
+pub fn catmull_rom(values: &[f32], subdivisions: usize) -> Vec<(f32, f32)> {
+    let n = values.len();
+    if n < 2 {
+        return values.iter().map(|&v| (0.0, v)).collect();
+    }
+    let denom = (n - 1) as f32;
+    let at = |i: isize| values[i.clamp(0, n as isize - 1) as usize];
+
+    let mut out = Vec::with_capacity((n - 1) * subdivisions + 1);
+    for i in 0..(n - 1) {
+        let (p0, p1, p2, p3) = (
+            at(i as isize - 1),
+            at(i as isize),
+            at(i as isize + 1),
+            at(i as isize + 2),
+        );
+        for s in 0..subdivisions {
+            let t = s as f32 / subdivisions as f32;
+            let t2 = t * t;
+            let t3 = t2 * t;
+            let v = 0.5
+                * (2.0 * p1
+                    + (-p0 + p2) * t
+                    + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+                    + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3);
+            out.push(((i as f32 + t) / denom, v));
+        }
+    }
+    out.push((1.0, values[n - 1]));
+    out
+}
+
+/// Smooth `history` with [`WAVE_EMA_ALPHA`] and interpolate a Catmull-Rom curve
+/// with [`WAVE_SUBDIVISIONS`] subdivisions per sample gap.
+pub fn cpu_wave_curve(history: &[f32]) -> Vec<(f32, f32)> {
+    let smoothed = ema(history, WAVE_EMA_ALPHA);
+    catmull_rom(&smoothed, WAVE_SUBDIVISIONS)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,5 +212,68 @@ mod tests {
         let s = SysState::empty();
         assert!(s.cpu_history.is_empty());
         assert_eq!(s.snapshot.cpu_count, 0);
+    }
+
+    // --- ema ---
+
+    #[test]
+    fn ema_empty_returns_empty() {
+        assert!(ema(&[], WAVE_EMA_ALPHA).is_empty());
+    }
+
+    #[test]
+    fn ema_single_value_unchanged() {
+        let out = ema(&[42.0], WAVE_EMA_ALPHA);
+        assert_eq!(out.len(), 1);
+        assert!((out[0] - 42.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn ema_constant_series_preserved() {
+        let out = ema(&[25.0, 25.0, 25.0, 25.0], WAVE_EMA_ALPHA);
+        for v in out {
+            assert!((v - 25.0).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn ema_step_response_matches_formula() {
+        let out = ema(&[0.0, 100.0, 100.0], 0.4);
+        assert_eq!(out.len(), 3);
+        assert!((out[0] - 0.0).abs() < 1e-6);
+        assert!((out[1] - 40.0).abs() < 1e-5);
+        assert!((out[2] - 64.0).abs() < 1e-5);
+    }
+
+    // --- catmull_rom / cpu_wave_curve ---
+
+    #[test]
+    fn catmull_rom_empty_and_single() {
+        assert!(catmull_rom(&[], WAVE_SUBDIVISIONS).is_empty());
+        let single = catmull_rom(&[42.0], WAVE_SUBDIVISIONS);
+        assert_eq!(single, vec![(0.0, 42.0)]);
+    }
+
+    #[test]
+    fn catmull_rom_length_and_endpoints() {
+        let values = [10.0, 30.0, 20.0, 50.0];
+        let curve = catmull_rom(&values, WAVE_SUBDIVISIONS);
+        assert_eq!(curve.len(), (values.len() - 1) * WAVE_SUBDIVISIONS + 1);
+        assert!((curve.first().unwrap().0 - 0.0).abs() < 1e-6);
+        assert!((curve.first().unwrap().1 - 10.0).abs() < 1e-5);
+        assert!((curve.last().unwrap().0 - 1.0).abs() < 1e-6);
+        assert!((curve.last().unwrap().1 - 50.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn cpu_wave_curve_preserves_constant_series() {
+        let history = [50.0, 50.0, 50.0, 50.0];
+        let curve = cpu_wave_curve(&history);
+        assert_eq!(curve.len(), (history.len() - 1) * WAVE_SUBDIVISIONS + 1);
+        assert!((curve.first().unwrap().0 - 0.0).abs() < 1e-6);
+        assert!((curve.last().unwrap().0 - 1.0).abs() < 1e-6);
+        for &(_, v) in &curve {
+            assert!((v - 50.0).abs() < 1e-5);
+        }
     }
 }
